@@ -33,6 +33,7 @@
 ## \addtogroup drafttests
 # @{
 
+import math
 import os
 import tempfile
 import unittest
@@ -145,6 +146,38 @@ class DraftSVGImportRegression(test_base.DraftTestCaseDoc):
         self.assertAlmostEqual(bounds.Center.y, -55.0, delta=1e-6)
         self.assertAlmostEqual(bounds.XLength, 40.0, delta=1e-6)
         self.assertAlmostEqual(bounds.YLength, 60.0, delta=1e-6)
+
+    def test_rounded_rect_clamps_corner_radii(self):
+        """Oversized corner radii must not produce overlapping arcs."""
+        # Check the exact area, independent of the user's arc approximation settings.
+        prefs = App.ParamGet("User parameter:BaseApp/Preferences/Mod/Draft")
+        key = "svgDeviation"
+        if key in prefs.GetFloats():
+            self.addCleanup(prefs.SetFloat, key, prefs.GetFloat(key))
+        else:
+            self.addCleanup(prefs.RemFloat, key)
+        prefs.SetFloat(key, 0.0)
+
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" '
+            'viewBox="0 0 100 100">'
+            '<rect width="40" height="20" rx="30" ry="5"/>'
+            '<rect y="30" width="40" height="20" rx="4" ry="15"/>'
+            "</svg>"
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = os.path.join(temp_dir, "rounded.svg")
+            with open(path, "w", encoding="utf-8") as svg_file:
+                svg_file.write(svg)
+            importSVG.insert(path, self.doc.Name)
+
+        self.assertEqual(len(self.doc.Objects), 2)
+        for obj, (rx, ry) in zip(self.doc.Objects, [(20, 5), (4, 10)]):
+            with self.subTest(rx=rx, ry=ry):
+                shape = obj.Shape
+                self.assertTrue(shape.isValid())
+                # The four corners together replace a 2rx by 2ry box with an ellipse.
+                self.assertAlmostEqual(shape.Area, 40 * 20 - (4 - math.pi) * rx * ry, delta=1e-6)
 
 
 class DraftSVGExportRegression(test_base.DraftTestCaseDoc):
