@@ -334,6 +334,18 @@ class TestHeaderBuilder(unittest.TestCase):
         gcode = path.toGCode()
         self.assertEqual(gcode, expected_gcode)
 
+    def test055_tool_names_with_line_breaks(self):
+        """Pasted tool labels must not split a G-code comment across lines."""
+        builder = _HeaderBuilder()
+        builder.add_tool(14, "Flat end mill\n")
+        builder.add_tool(12, "Drill\r\n(3 mm)")
+        builder.add_tool(9, "Ball\rnose")
+
+        self.assertEqual(
+            builder.Path.toGCode(),
+            "(T14=Flat end mill)\n(T12=Drill [3 mm])\n(T9=Ball nose)\n",
+        )
+
     def test060_multiple_tools_fixtures_notes(self):
         """Test adding multiple tools, fixtures, and notes."""
 
