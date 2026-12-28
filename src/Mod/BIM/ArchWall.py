@@ -600,7 +600,7 @@ class _Wall(ArchComponent.Component):
                     if not obj.Base.Shape.Solids:
                         # let pass invalid objects if they have solids...
                         return
-                elif obj.Base.Shape.Solids:
+                elif obj.Base.Shape.Solids and (obj.Face <= 0 or not extdata):
                     base = Part.Shape(obj.Base.Shape)
 
             elif obj.Base.isDerivedFrom("Mesh::Feature"):
@@ -809,11 +809,10 @@ class _Wall(ArchComponent.Component):
 
         propSetUuid = self.ArchSkPropSetPickedUuid
 
-        # If ArchComponent.Component.getExtrusionData() can successfully get
-        # extrusion data, just use that.
-        data = ArchComponent.Component.getExtrusionData(self, obj)
-        if data:
-            if not isinstance(data[0], list):
+        # An explicit face takes precedence over the base object's own extrusion.
+        if obj.Face <= 0:
+            data = ArchComponent.Component.getExtrusionData(self, obj)
+            if data and not isinstance(data[0], list):
                 # multifuses not considered here
                 return data
         length = obj.Length.Value
@@ -1007,31 +1006,25 @@ class _Wall(ArchComponent.Component):
         if self.ensureBase(obj):
             if hasattr(obj.Base, "Shape"):
                 if obj.Base.Shape:
-                    if obj.Base.Shape.Solids:
+                    if obj.Face > 0:
+                        faces = obj.Base.Shape.Faces
+                        if obj.Face > len(faces):
+                            return None
+                        face = faces[obj.Face - 1]
+                        if obj.Normal == Vector(0, 0, 0):
+                            normal = face.normalAt(0, 0)
+                        normal.normalize()
+                        # Side faces already span the wall height. Align the
+                        # profile here and let execute() extrude it once.
+                        if abs(normal.z) < math.cos(math.pi / 4):
+                            height = width
+                            if obj.Align == "Center":
+                                face.translate(normal.negative().multiply(width / 2))
+                            elif obj.Align == "Right":
+                                face.translate(normal.negative().multiply(width))
+                        base, placement = self.rebase(face)
+                    elif obj.Base.Shape.Solids:
                         return None
-
-                    # If the user has defined a specific face of the Base
-                    # object to build the wall from, extrude from that face,
-                    # and return the extrusion moved to (0,0,0), normal of the
-                    # face, and placement to move the extrusion back to its
-                    # original position.
-                    elif obj.Face > 0:
-                        if len(obj.Base.Shape.Faces) >= obj.Face:
-                            face = obj.Base.Shape.Faces[obj.Face - 1]
-                            if obj.Normal != Vector(0, 0, 0):
-                                normal = face.normalAt(0, 0)
-                            if normal.getAngle(Vector(0, 0, 1)) > math.pi / 4:
-                                normal.multiply(width)
-                                base = face.extrude(normal)
-                                if obj.Align == "Center":
-                                    base.translate(normal.negative().multiply(0.5))
-                                elif obj.Align == "Right":
-                                    base.translate(normal.negative())
-                            else:
-                                normal.multiply(height)
-                                base = face.extrude(normal)
-                            base, placement = self.rebase(base)
-                            return (base, normal, placement)
 
                     # If the Base has faces, but no specific one has been
                     # selected, rebase the faces and continue.
