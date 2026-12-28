@@ -89,8 +89,8 @@ def trim_trailing_zeros(value: str) -> str:
 
 
 def _sanitize_comment(string) -> str:
-    """shared sanitizer"""
-    # extra () could be confusing
+    """Keep a G-code comment on one line without nested parentheses."""
+    string = " ".join(string.splitlines())
     return string.replace("(", "[").replace(")", "]")
 
 
