@@ -859,10 +859,9 @@ class svgHandler(xml.sax.ContentHandler):
                 rx = data.get("rx")
                 ry = data.get("ry") or rx
                 rx = rx or ry
-                if rx > 2 * data["width"]:
-                    rx = data["width"] / 2.0
-                if ry > 2 * data["height"]:
-                    ry = data["height"] / 2.0
+                # Clamp each radius after resolving the missing one (SVG 1.1, section 9.2).
+                rx = min(rx, data["width"] / 2.0)
+                ry = min(ry, data["height"] / 2.0)
 
                 p1 = Vector(data["x"] + rx, -data["y"] - data["height"] + ry, 0)
                 p2 = Vector(data["x"] + data["width"] - rx, -data["y"] - data["height"] + ry, 0)
