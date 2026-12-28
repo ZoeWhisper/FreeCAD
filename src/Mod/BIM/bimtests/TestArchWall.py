@@ -39,6 +39,23 @@ class TestArchWall(TestArchBase.TestArchBase):
         w = Arch.makeWall(l)
         self.assertTrue(w, "Arch Wall failed")
 
+    def test_wall_from_solid_face(self):
+        """Use the selected side of a solid, or the whole solid when Face is zero."""
+        box = self.document.addObject("Part::Box", "Box")
+        box.Length, box.Width, box.Height = 500, 300, 200
+        self.document.recompute()
+        wall = Arch.makeWall(box, width=20, align="Center", face=1)
+        self.document.recompute()
+
+        side = box.Shape.Faces[0]
+        self.assertTrue(wall.Shape.isValid())
+        self.assertAlmostEqual(wall.Shape.Volume, side.Area * 20)
+        self.assertTrue(wall.Shape.Solids[0].CenterOfMass.isEqual(side.CenterOfMass, 1e-7))
+
+        wall.Face = 0
+        self.document.recompute()
+        self.assertAlmostEqual(wall.Shape.Volume, box.Shape.Volume)
+
     def test_wall_from_external_defining_sketch_geometry(self):
         operation = "Checking Arch Wall from external defining sketch geometry..."
         self.printTestMessage(operation)
