@@ -686,14 +686,29 @@ class svgHandler(xml.sax.ContentHandler):
                     if len(pair) > 1:
                         data[pair[0]] = pair[1]
 
+        basic_shape = name in ("circle", "rect", "line")
         for k in ["x", "y", "x1", "y1", "x2", "y2", "r", "rx", "ry", "cx", "cy", "width", "height"]:
-            if k in data:
-                data[k] = getsize(data[k][0], "css" + str(self.svgdpi))
+            if k not in data:
+                continue
+            try:
+                value = data[k][0] if isinstance(data[k], list) else data[k]
+                data[k] = getsize(value, "css" + str(self.svgdpi))
+            except (IndexError, ValueError):
+                # An empty attribute or one without a number has no length to parse.
+                if not basic_shape:
+                    raise
+                _wrn(f"Skipping SVG {name} with invalid '{k}'")
+                return
+            if basic_shape and not math.isfinite(data[k]):
+                _wrn(f"Skipping SVG {name} with non-finite '{k}'")
+                return
 
         for k in ["fill", "stroke", "stroke-width", "font-size"]:
             if k in data:
                 if isinstance(data[k], list):
-                    if data[k][0].lower().startswith("rgb("):
+                    if not data[k]:
+                        del data[k]
+                    elif data[k][0].lower().startswith("rgb("):
                         data[k] = ",".join(data[k])
                     else:
                         data[k] = data[k][0]
@@ -746,13 +761,20 @@ class svgHandler(xml.sax.ContentHandler):
         if "stroke" in data:
             if data["stroke"] != "none":
                 self.color = getcolor(data["stroke"])
-        if "stroke-width" in data:
-            if data["stroke-width"] != "none":
+        if "stroke-width" in data and data["stroke-width"] != "none":
+            try:
                 self.width = getsize(data["stroke-width"], "css" + str(self.svgdpi))
+            except (IndexError, ValueError):
+                if not basic_shape:
+                    raise
+                _wrn(f"Ignoring invalid 'stroke-width' on SVG {name}")
         if "transform" in data:
             m = self.getMatrix(attrs.getValue("transform"))
         else:
             m = FreeCAD.Matrix()
+        # A singular transform collapses the shape, including inside nested groups.
+        if basic_shape and any(t.determinant() == 0 for t in (m, *self.grouptransform)):
+            return
         if name == "g" or name == "a":
             self.grouptransform.append(m)
         elif name == "freecad:used":
@@ -798,7 +820,7 @@ class svgHandler(xml.sax.ContentHandler):
                     break
 
         pathname = None
-        if "id" in data:
+        if data.get("id"):
             pathname = data["id"][0]
             _msg("name: {}".format(pathname))
 
@@ -833,6 +855,17 @@ class svgHandler(xml.sax.ContentHandler):
 
         # Process rects
         if name == "rect":
+            if "width" not in data or "height" not in data:
+                _wrn("Skipping SVG rectangle with missing 'width' or 'height'")
+                return
+            if data["width"] < 0 or data["height"] < 0:
+                _wrn("Skipping SVG rectangle with negative 'width' or 'height'")
+                return
+            if data["width"] == 0 or data["height"] == 0:
+                return
+            if data.get("rx", 0) < 0 or data.get("ry", 0) < 0:
+                _wrn("Skipping SVG rectangle with negative 'rx' or 'ry'")
+                return
             if not pathname:
                 pathname = "Rectangle"
             edges = []
@@ -840,16 +873,18 @@ class svgHandler(xml.sax.ContentHandler):
                 data["x"] = 0
             if "y" not in data:
                 data["y"] = 0
-            # Negative values are invalid
             _precision = 10 ** (-precision)
             if ("rx" not in data or data["rx"] < _precision) and (
                 "ry" not in data or data["ry"] < _precision
             ):
-                # if True:
                 p1 = Vector(data["x"], -data["y"], 0)
                 p2 = Vector(data["x"] + data["width"], -data["y"], 0)
                 p3 = Vector(data["x"] + data["width"], -data["y"] - data["height"], 0)
                 p4 = Vector(data["x"], -data["y"] - data["height"], 0)
+                # At large offsets even a positive dimension can round away.
+                if p1 == p2 or p2 == p3:
+                    _wrn("Skipping SVG rectangle with coincident corners")
+                    return
                 edges.append(Part.LineSegment(p1, p2).toShape())
                 edges.append(Part.LineSegment(p2, p3).toShape())
                 edges.append(Part.LineSegment(p3, p4).toShape())
@@ -868,9 +903,6 @@ class svgHandler(xml.sax.ContentHandler):
                 p2 = Vector(data["x"] + data["width"] - rx, -data["y"] - data["height"] + ry, 0)
                 p3 = Vector(data["x"] + data["width"] - rx, -data["y"] - ry, 0)
                 p4 = Vector(data["x"] + rx, -data["y"] - ry, 0)
-
-                if rx < 0 or ry < 0:
-                    _wrn("Warning: 'rx' or 'ry' is negative, " "check the SVG file")
 
                 if rx >= ry:
                     e = Part.Ellipse(Vector(), rx, ry)
@@ -916,8 +948,11 @@ class svgHandler(xml.sax.ContentHandler):
         if name == "line":
             if not pathname:
                 pathname = "Line"
-            p1 = Vector(data["x1"], -data["y1"], 0)
-            p2 = Vector(data["x2"], -data["y2"], 0)
+            # SVG line coordinates default to zero independently.
+            p1 = Vector(data.get("x1", 0), -data.get("y1", 0), 0)
+            p2 = Vector(data.get("x2", 0), -data.get("y2", 0), 0)
+            if p1 == p2:
+                return
             sh = Part.LineSegment(p1, p2).toShape()
             sh = self.applyTrans(sh)
             obj = self.doc.addObject("Part::Feature", pathname)
@@ -997,13 +1032,22 @@ class svgHandler(xml.sax.ContentHandler):
             if not pathname:
                 pathname = "Circle"
             c = Vector(data.get("cx", 0), -data.get("cy", 0), 0)
-            r = data["r"]
+            r = data.get("r")
+            if r is None or r < 0:
+                _wrn("Skipping SVG circle with missing or negative 'r'")
+                return
+            if r == 0:
+                return
             sh = Part.makeCircle(r)
             if self.fill:
                 sh = Part.Wire([sh])
                 sh = Part.Face(sh)
             sh.translate(c)
             sh = self.applyTrans(sh)
+            # A very small filled circle can yield an invalid face without raising.
+            if not sh.isValid():
+                _wrn("Skipping SVG circle with invalid geometry")
+                return
             obj = self.doc.addObject("Part::Feature", pathname)
             obj.Shape = sh
             self.format(obj)
