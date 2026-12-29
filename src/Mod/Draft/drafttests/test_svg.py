@@ -111,6 +111,79 @@ class DraftSVG(test_base.DraftTestCaseDoc):
 class DraftSVGImportRegression(test_base.DraftTestCaseDoc):
     """Regression tests for SVG import."""
 
+    def _import_shapes(self, elements):
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" '
+            f'viewBox="0 0 100 100">{elements}</svg>'
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = os.path.join(temp_dir, "shapes.svg")
+            with open(path, "w", encoding="utf-8") as svg_file:
+                svg_file.write(svg)
+            importSVG.insert(path, self.doc.Name)
+        return [obj.Shape for obj in self.doc.Objects]
+
+    def test_skip_invalid_circles(self):
+        """Missing, negative and zero radii must not block the next circle."""
+        shapes = self._import_shapes(
+            '<circle cx="10" cy="15" transform="translate(10,20)"/>'
+            '<circle r="-1"/>'
+            '<circle r="0"/>'
+            '<circle id="" r="4"/>'
+        )
+        self.assertEqual(len(shapes), 1)
+        self.assertTrue(shapes[0].isValid())
+        bounds = shapes[0].optimalBoundingBox(False, False)
+        self.assertAlmostEqual(bounds.XLength, 8.0)
+        self.assertTrue(bounds.Center.isEqual(App.Vector(), 1e-7))
+
+    def test_skip_invalid_rectangles(self):
+        """Skip only the offending rectangle, even inside a transformed group."""
+        shapes = self._import_shapes(
+            '<g transform="translate(15,25)">'
+            '<rect height="4"/>'
+            '<rect width="4"/>'
+            '<rect width="0" height="4"/>'
+            '<rect width="4" height="-1"/>'
+            '<rect width="6" height="4" rx="-1" ry="2"/>'
+            '<rect x="1e17" width="2" height="10"/>'
+            "</g>"
+            '<rect width="10" height="6"/>'
+        )
+        self.assertEqual(len(shapes), 1)
+        self.assertTrue(shapes[0].isValid())
+        bounds = shapes[0].optimalBoundingBox(False, False)
+        self.assertAlmostEqual(bounds.Center.x, 5.0)
+        self.assertAlmostEqual(bounds.Center.y, -3.0)
+
+    def test_line_coordinates_default_to_zero(self):
+        """Omitted coordinates are valid. Coincident endpoints cannot form an edge."""
+        shapes = self._import_shapes(
+            '<line x2="8" y2="5"/>'
+            "<line/>"
+            '<line x1="3" y1="4" x2="3" y2="4"/>'
+            '<line x2="5" transform="scale(0)"/>'
+            '<line x1="6" y2="8"/>'
+        )
+        self.assertEqual(len(shapes), 2)
+        for shape, (start, end) in zip(shapes, [((0, 0), (8, -5)), ((6, 0), (0, -8))]):
+            self.assertTrue(shape.isValid())
+            self.assertEqual(len(shape.Edges), 1)
+            a, b = shape.Edges[0].Vertexes
+            self.assertTrue(a.Point.isEqual(App.Vector(*start, 0), 1e-7))
+            self.assertTrue(b.Point.isEqual(App.Vector(*end, 0), 1e-7))
+
+    def test_skip_malformed_shape_lengths(self):
+        """An explicit invalid coordinate is not an omitted coordinate."""
+        shapes = self._import_shapes(
+            '<line x1="bad" y1="1" x2="4" y2="5"/>'
+            '<circle r=""/>'
+            '<rect width="1e999" height="4"/>'
+            '<line x1="1" y1="1" x2="4" y2="5" stroke-width="bad"/>'
+        )
+        self.assertEqual(len(shapes), 1)
+        self.assertAlmostEqual(shapes[0].Length, 5.0)
+
     def test_skip_ellipses_without_valid_radii(self):
         """An invalid or disabled ellipse must not prevent importing later shapes (#34484)."""
         svg = (
